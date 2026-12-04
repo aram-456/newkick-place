@@ -55,6 +55,18 @@ CREATE TABLE IF NOT EXISTS runs (
   at          TEXT
 );
 
+-- 2026-12-04: 이 사이트 전용 계정 (관리자 / 편집자). 비어 있으면 첫 요청 때 상위노출 관리자·편집자 계정을 한 번 복사해 옴
+CREATE TABLE IF NOT EXISTS users (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  login       TEXT NOT NULL UNIQUE,
+  name        TEXT DEFAULT '',
+  role        TEXT NOT NULL DEFAULT 'editor',   -- admin = 관리자 (계정 관리 포함) / editor = 편집자 (계정 관리 제외)
+  pw          TEXT NOT NULL,                    -- pbkdf2$반복$솔트$해시 (상위노출과 같은 형식)
+  active      INTEGER DEFAULT 1,
+  last_login  TEXT,
+  created_at  TEXT DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS logs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   login       TEXT,
