@@ -1,5 +1,5 @@
 // 플레이스 순위 관리 API (Cloudflare Pages Functions)
-// 바인딩: DB(D1 newkick-place), AUTH(D1 naver-check, 상위노출 대시보드 계정 읽기 전용), CAPS(KV, 캡처)
+// 바인딩: DB(D1 newkick-place, 계정 포함), AUTH(D1 naver-check, 상위노출 대시보드. 계정 표가 비었을 때 한 번만 복사용으로 읽음), CAPS(KV, 캡처)
 // 비밀값: INGEST_TOKEN(체크 봇 / 타이머용), SESSION_SECRET(로그인 쿠키 서명), GH_TOKEN(지금 체크 버튼 -> GitHub 실행)
 const KEEP_DAYS = 400;           // 캡처 보관 일수 (1년 + 여유)
 const SESSION_DAYS = 30;
@@ -36,7 +36,24 @@ async function checkPw(pw, stored) {
   if (!salt) return false;
   return same(await hashPw(pw, salt, +iter), h);
 }
-const STAFF = ['admin', 'editor'];
+const PW_ITER = 20000;   // 상위노출과 같은 방식 (무료 플랜 CPU 제한)
+async function makePw(pw) {
+  const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+  return `pbkdf2$${PW_ITER}$${salt}$${await hashPw(pw, salt, PW_ITER)}`;
+}
+const STAFF = ['admin', 'editor'];   // admin = 관리자 (모든 기능 + 계정 관리) / editor = 편집자 (계정 관리 제외)
+// 이 사이트 전용 계정 표. 비어 있으면 상위노출 관리자·편집자 계정을 같은 번호·아이디·비밀번호로 한 번 복사 (기존 로그인 유지)
+let usersReady = false;
+async function ensureUsers(env) {
+  if (usersReady) return;
+  const n = (await env.DB.prepare('SELECT COUNT(*) n FROM users').first()).n;
+  if (!n && env.AUTH) {
+    const { results } = await env.AUTH.prepare("SELECT id, login, name, role, pw, active FROM users WHERE role IN ('admin','editor')").all();
+    if (results.length) await env.DB.batch(results.map(u => env.DB.prepare('INSERT OR IGNORE INTO users (id, login, name, role, pw, active) VALUES (?,?,?,?,?,?)')
+      .bind(u.id, u.login, u.name || '', u.role, u.pw, u.active ? 1 : 0)));
+  }
+  usersReady = true;
+}
 async function makeSession(env, u) {
   const p = b64u(enc.encode(JSON.stringify({ u: u.id, l: u.login, e: Date.now() + SESSION_DAYS * 864e5 })));
   return `${p}.${await hmac(env.SESSION_SECRET, p)}`;
@@ -49,8 +66,8 @@ async function readSession(req, env) {
   try {
     const s = JSON.parse(new TextDecoder().decode(unb64u(p)));
     if (s.e < Date.now()) return null;
-    const u = await env.AUTH.prepare('SELECT id, login, name, role, active FROM users WHERE id=?').bind(s.u).first();
-    return u && u.active && STAFF.includes(u.role) ? u : null;   // 상위노출 쪽에서 비활성화하면 여기도 즉시 차단
+    const u = await env.DB.prepare('SELECT id, login, name, role, active FROM users WHERE id=?').bind(s.u).first();
+    return u && u.login === s.l && u.active && STAFF.includes(u.role) ? u : null;   // 계정 관리에서 중지하면 즉시 차단
   } catch { return null; }
 }
 const cookie = (v, age) => `ps=${v}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
@@ -189,17 +206,19 @@ export async function onRequest({ request: req, env }) {
   const m = req.method;
   try {
     if (p.startsWith('ingest/')) return await ingest(p, req, env, url);
+    await ensureUsers(env);
 
     if (p === 'login' && m === 'POST') {
       const b = await req.json().catch(() => ({}));
       const login = String(b.login || '').trim();
-      const u = await env.AUTH.prepare('SELECT * FROM users WHERE login=? AND active=1').bind(login).first();
+      const u = await env.DB.prepare('SELECT * FROM users WHERE login=? AND active=1').bind(login).first();
       if (!u || !STAFF.includes(u.role) || !(await checkPw(String(b.password || ''), u.pw))) {
         await logEv(env, req, login.slice(0, 60), 'login_fail', null);
         await new Promise(r => setTimeout(r, 800));
         return bad(u && !STAFF.includes(u.role) ? '관리자 계정만 사용할 수 있어요' : '아이디 또는 비밀번호가 맞지 않습니다', 401);
       }
       await logEv(env, req, u.login, 'login', null);
+      await env.DB.prepare('UPDATE users SET last_login=? WHERE id=?').bind(nowKst(), u.id).run();
       return j({ ok: true }, 200, { 'set-cookie': cookie(await makeSession(env, u), SESSION_DAYS * 86400) });
     }
     if (p === 'logout') return j({ ok: true }, 200, { 'set-cookie': cookie('', 0) });
@@ -219,6 +238,68 @@ export async function onRequest({ request: req, env }) {
     const me = await readSession(req, env);
     if (!me) return bad('로그인이 필요합니다', 401);
     if (p === 'me') return j({ login: me.login, name: me.name, role: me.role });
+
+    if (p === 'password' && m === 'POST') {               // 내 비밀번호 변경 (관리자·편집자)
+      const b = await req.json().catch(() => ({}));
+      const u = await env.DB.prepare('SELECT pw FROM users WHERE id=?').bind(me.id).first();
+      if (!u || !(await checkPw(String(b.current || ''), u.pw))) return bad('현재 비밀번호가 맞지 않아요');
+      if (String(b.next || '').length < 8) return bad('새 비밀번호는 8자 이상이어야 해요');
+      await env.DB.prepare('UPDATE users SET pw=? WHERE id=?').bind(await makePw(String(b.next)), me.id).run();
+      await logEv(env, req, me.login, 'password', null);
+      return j({ ok: true });
+    }
+
+    // ---------- 계정 관리 (관리자만) ----------
+    const um = p.match(/^admin\/users(?:\/(\d+))?$/);
+    if (um) {
+      if (me.role !== 'admin') return bad('관리자만 쓸 수 있는 메뉴예요', 403);
+      const DB = env.DB, uid = um[1] ? +um[1] : null;
+      const activeAdmins = async () => (await DB.prepare("SELECT COUNT(*) n FROM users WHERE role='admin' AND active=1").first()).n;
+      if (m === 'GET' && !uid) {
+        const { results } = await DB.prepare('SELECT id, login, name, role, active, last_login, created_at FROM users ORDER BY active DESC, role, login').all();
+        return j(results);
+      }
+      if (m === 'POST' && !uid) {
+        const b = await req.json().catch(() => ({}));
+        const login = String(b.login || '').trim(), password = String(b.password || '');
+        if (!/^[A-Za-z0-9._-]{2,30}$/.test(login)) return bad('아이디는 영문·숫자· . _ - 로 2~30자 입력해 주세요');
+        if (password.length < 8) return bad('비밀번호는 8자 이상이어야 해요');
+        if (await DB.prepare('SELECT 1 FROM users WHERE login=?').bind(login).first()) return bad('이미 있는 아이디예요');
+        const role = b.role === 'admin' ? 'admin' : 'editor';
+        const r = await DB.prepare('INSERT INTO users (login, name, role, pw) VALUES (?,?,?,?) RETURNING id')
+          .bind(login, String(b.name || '').trim().slice(0, 40), role, await makePw(password)).first();
+        await logEv(env, req, me.login, 'user_add', `${login} (${role})`);
+        return j({ ok: true, id: r.id });
+      }
+      if (m === 'PATCH' && uid) {
+        const b = await req.json().catch(() => ({}));
+        const u = await DB.prepare('SELECT * FROM users WHERE id=?').bind(uid).first();
+        if (!u) return bad('없는 계정이에요', 404);
+        const ch = [];
+        if (b.role !== undefined) {
+          const role = b.role === 'admin' ? 'admin' : 'editor';
+          if (role !== u.role) {
+            if (uid === me.id) return bad('본인 계정의 권한은 바꿀 수 없어요');
+            if (u.role === 'admin' && u.active && (await activeAdmins()) <= 1) return bad('관리자가 한 명은 남아 있어야 해요');
+            await DB.prepare('UPDATE users SET role=? WHERE id=?').bind(role, uid).run(); ch.push('권한 ' + role);
+          }
+        }
+        if (b.name !== undefined) { await DB.prepare('UPDATE users SET name=? WHERE id=?').bind(String(b.name).trim().slice(0, 40), uid).run(); ch.push('이름'); }
+        if (b.password !== undefined) {
+          if (String(b.password).length < 8) return bad('비밀번호는 8자 이상이어야 해요');
+          await DB.prepare('UPDATE users SET pw=? WHERE id=?').bind(await makePw(String(b.password)), uid).run(); ch.push('비밀번호');
+        }
+        if (b.active !== undefined) {
+          const on = b.active ? 1 : 0;
+          if (!on && uid === me.id) return bad('본인 계정은 중지할 수 없어요');
+          if (!on && u.role === 'admin' && u.active && (await activeAdmins()) <= 1) return bad('관리자가 한 명은 남아 있어야 해요');
+          await DB.prepare('UPDATE users SET active=? WHERE id=?').bind(on, uid).run(); ch.push(on ? '다시 사용' : '중지');
+        }
+        await logEv(env, req, me.login, 'user_edit', `${u.login} ${ch.join(', ')}`);
+        return j({ ok: true });
+      }
+      return bad('없는 경로', 404);
+    }
 
     if (p === 'admin/data' && m === 'GET') return j(await adminData(env, Math.min(+url.searchParams.get('days') || 62, 400)));
 
