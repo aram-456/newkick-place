@@ -12,6 +12,7 @@
   <div class="act">
     <button class="btn" onclick="$('#coSec').scrollIntoView({behavior:'smooth',block:'start'})">업체별 대시보드</button>
     <button class="btn pri" id="runAll" onclick="runNow()">지금 체크</button>
+    <a class="btn" id="accBtn" href="/accounts" style="display:none">계정 관리</a>
     <button class="btn" onclick="logout()">로그아웃</button>
   </div>
 </div></div>
@@ -193,6 +194,7 @@ async function delItem() {
   try { await api('admin/items/' + editId, { method: 'DELETE' }); $('#edit').hidden = true; toast('삭제했어요'); load(); } catch (e) { toast(e.message); }
 }
 document.body.insertAdjacentHTML('beforeend', CAP_MODAL);
+api('me').then(m => { if (m.role === 'admin') $('#accBtn').style.display = ''; }).catch(() => {});
 load();
 </script>
 </body></html>

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>계정 관리 · 플레이스 순위</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="/common.css?v=1">
+<style>
+.urow{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:15px 0;border-top:1px solid var(--line);flex-wrap:wrap}.urow:first-child{border-top:0}
+.urow .un b{font-size:16px;font-weight:800;margin-right:6px}.urow .un .sub{margin-top:3px}
+.urow.off .un{opacity:.55}
+.me{font-size:12px;font-weight:700;color:var(--blue);margin-left:4px}
+.who{font-size:13px;color:var(--mute);font-weight:600}
+.roles{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.roles>div{background:#f9fafb;border-radius:14px;padding:12px 14px;font-size:13px;color:var(--tx2)}.roles b{display:block;color:var(--tx);font-size:14px;margin-bottom:2px}
+@media(max-width:640px){.roles{grid-template-columns:1fr}.who{display:none}}
+</style>
+</head><body>
+<div class="bar0"><div class="in">
+  <div class="brand"><img src="/logo.svg" alt="NEWKICK"><i></i><span>플레이스 순위</span></div>
+  <div class="act">
+    <span class="who" id="who"></span>
+    <a class="btn" href="/admin">순위 관리로</a>
+    <button class="btn" onclick="logout()">로그아웃</button>
+  </div>
+</div></div>
+<main>
+  <section class="hero">
+    <div class="co">NEWKICK · 네이버 플레이스</div>
+    <h1>계정 관리</h1>
+    <div class="meta" id="meta">불러오는 중…</div>
+  </section>
+
+  <section class="sec">
+    <div class="sh"><h2>계정</h2></div>
+    <div class="roles">
+      <div><b>관리자</b>모든 기능 + 계정 관리</div>
+      <div><b>편집자</b>키워드 등록·수정·마감, 지금 체크 (계정 관리 제외)</div>
+    </div>
+    <div id="list" style="margin-top:8px"><div class="skel"></div><div class="skel" style="width:70%"></div></div>
+  </section>
+
+  <section class="sec">
+    <div class="sh"><h2>새 계정</h2></div>
+    <div class="form">
+      <div><label for="nRole">권한</label><select id="nRole"><option value="editor">편집자</option><option value="admin">관리자</option></select></div>
+      <div><label for="nName">이름</label><input id="nName" placeholder="예: 김경민 대표님"></div>
+      <div><label for="nLogin">아이디</label><input id="nLogin" placeholder="영문·숫자" autocomplete="off"></div>
+      <div><label for="nPw">비밀번호 (8자 이상)</label><input id="nPw" autocomplete="new-password"></div>
+    </div>
+    <div class="formact"><button class="btn pri" onclick="addUser()">계정 만들기</button></div>
+  </section>
+
+  <section class="sec">
+    <div class="sh"><h2>내 비밀번호 변경</h2></div>
+    <div class="form">
+      <div><label for="pCur">현재 비밀번호</label><input id="pCur" type="password" autocomplete="current-password"></div>
+      <div><label for="pNew">새 비밀번호 (8자 이상)</label><input id="pNew" type="password" autocomplete="new-password"></div>
+    </div>
+    <div class="formact"><button class="btn" onclick="myPw()">변경</button></div>
+  </section>
+</main>
+
+<div class="md" id="ed" hidden onclick="if(event.target===this)this.hidden=true"><div class="mb">
+  <button class="x" onclick="$('#ed').hidden=true">닫기</button><h2 id="eT"></h2><div class="sub" id="eS"></div>
+  <div class="form" style="grid-template-columns:1fr">
+    <div><label for="eRole">권한</label><select id="eRole"><option value="editor">편집자</option><option value="admin">관리자</option></select></div>
+    <div><label for="eName">이름</label><input id="eName"></div>
+    <div><label for="ePw">새 비밀번호 (바꿀 때만, 8자 이상)</label><input id="ePw" autocomplete="new-password" placeholder="비워두면 그대로"></div>
+  </div>
+  <div class="formact"><button class="btn" id="eAct"></button><button class="btn pri" onclick="saveUser()">저장</button></div>
+</div></div>
+
+<script src="/common.js?v=1"></script>
+<script>
+let ME = null, U = [], eid = null;
+const ROLE = { admin: ['blue', '관리자'], editor: ['', '편집자'] };
+const genPw = () => { const c = 'abcdefghjkmnpqrstuvwxyz23456789'; return Array.from(crypto.getRandomValues(new Uint8Array(10)), x => c[x % c.length]).join(''); };
+async function init() {
+  try { ME = await api('me'); } catch (e) { return; }
+  if (ME.role !== 'admin') { location.href = '/admin'; return; }
+  $('#who').textContent = `${ME.name || ME.login} · 관리자`;
+  $('#nPw').value = genPw();
+  load();
+}
+async function load() {
+  try { U = await api('admin/users'); render(); }
+  catch (e) { $('#list').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+function render() {
+  const on = U.filter(u => u.active);
+  $('#meta').textContent = `사용 중 ${on.length}개 · 관리자 ${on.filter(u => u.role === 'admin').length} · 편집자 ${on.filter(u => u.role === 'editor').length}`;
+  $('#list').innerHTML = U.map(u => {
+    const r = ROLE[u.role] || ROLE.editor;
+    return `<div class="urow ${u.active ? '' : 'off'}"><div class="un"><b>${esc(u.login)}</b><span class="pill ${r[0]}">${r[1]}</span>${u.active ? '' : ' <span class="pill no">중지</span>'}${u.id === ME.id || u.login === ME.login ? '<span class="me">내 계정</span>' : ''}
+      <div class="sub">${esc(u.name || '이름 없음')} · 최근 로그인 ${esc(u.last_login || '-')}</div></div>
+      <div class="act"><button class="btn sm" onclick="openUser(${u.id})">수정</button></div></div>`;
+  }).join('') || '<div class="empty">계정이 없어요</div>';
+}
+function openUser(id) {
+  const u = U.find(x => x.id === id); eid = id;
+  $('#eT').textContent = u.login; $('#eS').textContent = (u.active ? '사용 중' : '중지됨') + ' · 최근 로그인 ' + (u.last_login || '-');
+  $('#eRole').value = u.role; $('#eName').value = u.name || ''; $('#ePw').value = '';
+  const self = u.login === ME.login;
+  $('#eRole').disabled = self;
+  $('#eAct').textContent = u.active ? '사용 중지' : '다시 사용'; $('#eAct').className = 'btn' + (u.active ? ' red' : '');
+  $('#eAct').style.display = self ? 'none' : '';
+  $('#eAct').onclick = () => setActive(u);
+  $('#ed').hidden = false;
+}
+async function saveUser() {
+  const u = U.find(x => x.id === eid), b = {};
+  if ($('#eRole').value !== u.role) b.role = $('#eRole').value;
+  if ($('#eName').value.trim() !== (u.name || '')) b.name = $('#eName').value.trim();
+  if ($('#ePw').value) { if ($('#ePw').value.length < 8) return toast('비밀번호는 8자 이상이어야 해요'); b.password = $('#ePw').value; }
+  if (!Object.keys(b).length) { $('#ed').hidden = true; return; }
+  try { await api('admin/users/' + eid, { method: 'PATCH', body: b }); $('#ed').hidden = true; toast('저장했어요'); load(); } catch (e) { toast(e.message, 3500); }
+}
+async function setActive(u) {
+  if (u.active && !confirm(`${u.login} 계정을 중지할까요? 바로 로그인이 막혀요`)) return;
+  try { await api('admin/users/' + u.id, { method: 'PATCH', body: { active: !u.active } }); $('#ed').hidden = true; toast(u.active ? '중지했어요' : '다시 사용해요'); load(); } catch (e) { toast(e.message, 3500); }
+}
+async function addUser() {
+  const b = { role: $('#nRole').value, name: $('#nName').value.trim(), login: $('#nLogin').value.trim(), password: $('#nPw').value };
+  if (!b.login || !b.password) return toast('아이디와 비밀번호를 입력해 주세요');
+  try {
+    await api('admin/users', { method: 'POST', body: b });
+    const msg = `[뉴킥 플레이스 순위 관리]\n접속: ${location.origin}/admin\n아이디: ${b.login}\n비밀번호: ${b.password}`;
+    await navigator.clipboard.writeText(msg).then(() => toast('계정을 만들었어요. 접속 안내 문구가 복사됐어요', 3500), () => toast('계정을 만들었어요'));
+    $('#nName').value = ''; $('#nLogin').value = ''; $('#nPw').value = genPw();
+    load();
+  } catch (e) { toast(e.message, 3500); }
+}
+async function myPw() {
+  try { await api('password', { method: 'POST', body: { current: $('#pCur').value, next: $('#pNew').value } }); $('#pCur').value = $('#pNew').value = ''; toast('비밀번호를 바꿨어요'); }
+  catch (e) { toast(e.message, 3500); }
+}
+async function logout() { await fetch('/api/logout'); location.href = '/'; }
+init();
+</script>
+</body></html>
