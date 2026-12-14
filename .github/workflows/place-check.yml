@@ -1,12 +1,12 @@
 # 네이버 플레이스 모바일 순위 체크 (GitHub 서버에서 실행)
-#  - 기본: 매일 07:00 Cloudflare 타이머(newkick-cron)가 실행시킴
+#  - 기본: 매일 15:05 Cloudflare 타이머(newkick-cron)가 실행시킴 (16:05 점검)
 #  - 아래 예약은 타이머가 실패했을 때를 위한 예비 (이미 체크한 항목은 건너뜀)
 # Secrets: API_URL, INGEST_TOKEN
 name: place-check
 on:
   schedule:
-    - cron: "20 22 * * *"   # 한국 07:20 예비 실행
-    - cron: "40 1 * * *"    # 한국 10:40 보충 (오류 남은 항목만)
+    - cron: "20 6 * * *"    # 한국 15:20 예비 실행
+    - cron: "40 7 * * *"    # 한국 16:40 보충 (오류 남은 항목만)
   workflow_dispatch:
     inputs:
       ids:
