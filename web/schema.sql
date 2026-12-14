@@ -106,6 +106,9 @@ INSERT OR IGNORE INTO checks (item_id, date, rank, in_top, top_list, ads, cap_ke
        (SELECT id FROM items WHERE company='hallym' AND keyword='인천종합병원' AND round=3 AND cycle_from='2026-12-11' ORDER BY id LIMIT 1) x
   WHERE k.item_id=2 AND k.date='2026-12-10' AND k.in_top=1;
 
+-- 2026-12-14: 업체명 오타 수정 (일희재한의 -> 일희재한의원, 주소 slug는 그대로, 한 번만 적용)
+UPDATE companies SET name='일희재한의원' WHERE slug='ilheejaeclinic' AND name='일희재한의';
+
 -- 2026-12-14: 일희재한의원 세종시한의원 12/12 첫 노출로 시작일 변경. 12/12~12/13은 12/14 결과(순위·상위 목록·캡처)로 채움 (한 번만 적용)
 INSERT OR IGNORE INTO checks (item_id, date, rank, in_top, top_list, ads, cap_key, error, source, at)
   SELECT k.item_id, d.dt, k.rank, k.in_top, k.top_list, k.ads, k.cap_key, NULL, 'fill:2026-12-14', d.dt || ' ' || substr(k.at, 12)
