@@ -97,3 +97,11 @@ INSERT OR IGNORE INTO checks (item_id, date, rank, in_top, top_list, ads, cap_ke
   SELECT item_id, '2026-11-19', 3, 1, top_list, ads, cap_key, NULL, 'fill:2026-11-20', '2026-11-19 ' || substr(at, 12) FROM checks
   WHERE item_id=3 AND date='2026-11-20' AND in_top=1 AND cap_key IS NOT NULL
   AND EXISTS (SELECT 1 FROM items WHERE id=3 AND company='o2ps' AND keyword='수원성형외과' AND cycle_from='2026-11-19');
+
+-- 2026-12-14: 한림병원 인천종합병원 3회차(12/11 시작). 2회차 마감 뒤 체크가 멈춘 12/11~12/13은 12/10 결과(순위·상위 목록·캡처)로 채움 (한 번만 적용)
+INSERT OR IGNORE INTO checks (item_id, date, rank, in_top, top_list, ads, cap_key, error, source, at)
+  SELECT x.id, d.dt, k.rank, k.in_top, k.top_list, k.ads, k.cap_key, NULL, 'fill:2026-12-10', d.dt || ' ' || substr(k.at, 12)
+  FROM checks k,
+       (SELECT '2026-12-11' dt UNION ALL SELECT '2026-12-12' UNION ALL SELECT '2026-12-13') d,
+       (SELECT id FROM items WHERE company='hallym' AND keyword='인천종합병원' AND round=3 AND cycle_from='2026-12-11' ORDER BY id LIMIT 1) x
+  WHERE k.item_id=2 AND k.date='2026-12-10' AND k.in_top=1;
