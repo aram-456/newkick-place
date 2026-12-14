@@ -141,6 +141,12 @@ def check(page, it, date):
 def main():
     if not API or not TOKEN:
         sys.exit("API_URL / INGEST_TOKEN 이 필요합니다")
+    if SOURCE == "github-schedule":   # 예비 예약 실행이 밀려 오후 3시 전에 돌면 그날 기록을 미리 채우지 않도록 건너뜀
+        kh = time.gmtime(time.time() + 9 * 3600).tm_hour
+        if kh < 15:
+            log(f"오후 3시 전 예약 실행이라 건너뜀 (한국 {kh}시)")
+            api("POST", "/api/ingest/run", {"slot": SLOT, "status": "skip", "detail": f"오후 3시 전 예약 실행 ({kh}시)"})
+            return
     q = {"force": "1" if FORCE else "0"}
     if ONLY_IDS:
         q["ids"] = ONLY_IDS
