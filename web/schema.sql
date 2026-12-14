@@ -105,3 +105,6 @@ INSERT OR IGNORE INTO checks (item_id, date, rank, in_top, top_list, ads, cap_ke
        (SELECT '2026-12-11' dt UNION ALL SELECT '2026-12-12' UNION ALL SELECT '2026-12-13') d,
        (SELECT id FROM items WHERE company='hallym' AND keyword='인천종합병원' AND round=3 AND cycle_from='2026-12-11' ORDER BY id LIMIT 1) x
   WHERE k.item_id=2 AND k.date='2026-12-10' AND k.in_top=1;
+
+-- 2026-12-14: 업체명 오타 수정 (일희재한의 -> 일희재한의원, 주소 slug는 그대로, 한 번만 적용)
+UPDATE companies SET name='일희재한의원' WHERE slug='ilheejaeclinic' AND name='일희재한의';
