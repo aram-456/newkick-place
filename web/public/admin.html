@@ -30,7 +30,7 @@
   </section>
 
   <section class="sec">
-    <div class="sh"><h2>추적 키워드</h2><span class="sub">모바일 통합검색 · 광고 제외 순위 · 매일 오전 7시 자동 체크</span></div>
+    <div class="sh"><h2>추적 키워드</h2><span class="sub">모바일 통합검색 · 광고 제외 순위 · 매일 오후 3시 자동 체크</span></div>
     <div id="list"><div class="skel"></div><div class="skel" style="width:70%"></div></div>
     <details class="ended" id="endedBox" hidden><summary id="endedSum"></summary><div id="ended"></div></details>
   </section>
@@ -105,7 +105,7 @@ function render() {
   coChanged();
   if (!$('#fStart').value) $('#fStart').value = D.today;
 }
-const slotName = s => s?.startsWith('cron') ? '오전 자동 체크 ·' : s?.startsWith('manual') ? '지금 체크 ·' : s === 'morning' ? '오전 체크 ·' : s?.includes('22') ? '예비 실행 ·' : s?.includes(' 1 ') ? '보충 체크 ·' : '';
+const slotName = s => s === 'cron:morning' ? '오전 자동 체크 ·' : s?.startsWith('cron') ? '자동 체크 ·' : s?.startsWith('manual') ? '지금 체크 ·' : s === 'morning' ? '오전 체크 ·' : s === 'afternoon' ? '오후 체크 ·' : (s?.includes('22') || s?.includes(' 6 ')) ? '예비 실행 ·' : (s?.includes(' 1 ') || s?.includes(' 7 ')) ? '보충 체크 ·' : '';
 
 function itemHtml(i) {
   const cs = checksOf(i.id), [last, prev] = lastTwo(i.id), today = cs.find(c => c.date === D.today);
@@ -146,7 +146,7 @@ function defineCapFns() { D.items.forEach(i => { window['capOf' + i.id] = d => o
 async function extend(id) {
   const i = D.items.find(x => x.id === id);
   if (!confirm(`${i.keyword} 키워드를 연장할까요? 오늘부터 새 ${i.target}일 회차를 시작해요`)) return;
-  try { await api('admin/items/' + id, { method: 'PATCH', body: { extend: true, target: i.target } }); toast('연장했어요. 내일 오전 7시부터 다시 체크해요', 3500); load(); } catch (e) { toast(e.message); }
+  try { await api('admin/items/' + id, { method: 'PATCH', body: { extend: true, target: i.target } }); toast('연장했어요. 다음 오후 3시 체크부터 다시 집계해요', 3500); load(); } catch (e) { toast(e.message); }
 }
 async function runNow(ids) {
   const b = $('#runAll'); b.disabled = true;
@@ -165,7 +165,7 @@ async function addItem(check) {
   if (!body.company_name || !body.keyword || !body.link) return toast('업체명, 키워드, 플레이스 링크를 모두 입력해 주세요');
   try {
     const r = await api('admin/items', { method: 'POST', body });
-    toast(check ? (r.run && r.run.ok ? '등록했어요. 2~3분 뒤 첫 순위가 나와요' : '등록했어요. 체크는 다음 오전 7시에 해요') : '등록했어요', 4000);
+    toast(check ? (r.run && r.run.ok ? '등록했어요. 2~3분 뒤 첫 순위가 나와요' : '등록했어요. 체크는 다음 오후 3시에 해요') : '등록했어요', 4000);
     ['#fKw', '#fLink'].forEach(s => $(s).value = '');
     await load();
     if (check && r.run && r.run.ok) setTimeout(load, 150000);
