@@ -164,7 +164,7 @@ async function kakaoSend(token, tmpl) {
 }
 
 // ---------- 마감 보고 ----------
-// 문구 1건(200자 넘으면 나눔) + 최근 캡처 1건. 순위와 캡처는 자동 체크로 실제 확인한 기록만 사용
+// 문구 1건에 최근 캡처 버튼을 붙임 (200자 넘으면 문구만 나눔). 순위와 캡처는 자동 체크로 실제 확인한 기록만 사용
 async function buildReport(env, origin, it, date) {
   const today = kst(), url = `${origin}/c/${it.company}`;
   const c = await env.DB.prepare("SELECT date, rank, in_top, cap_key, at FROM checks WHERE item_id=? AND in_top IS NOT NULL AND COALESCE(source,'') NOT LIKE 'staff:%' AND COALESCE(source,'') NOT LIKE 'fill:%' ORDER BY date DESC LIMIT 1").bind(it.id).first();
@@ -180,13 +180,10 @@ async function buildReport(env, origin, it, date) {
 }
 async function sendReport(env, m, prefix = '') {
   const token = await kakaoToken(env), link = { web_url: m.url, mobile_web_url: m.url };
-  if (prefix) await kakaoSend(token, { object_type: 'text', text: prefix, link, button_title: '대시보드 보기' });
-  for (const text of m.texts) await kakaoSend(token, { object_type: 'text', text, link, button_title: '대시보드 보기' });
-  if (!m.cap) return;
-  const cl = { web_url: m.cap, mobile_web_url: m.cap };
-  try {
-    await kakaoSend(token, { object_type: 'feed', content: { title: m.capTitle, description: m.capDesc, image_url: m.cap, link: cl }, buttons: [{ title: '캡처 크게 보기', link: cl }, { title: '대시보드 보기', link }] });
-  } catch { await kakaoSend(token, { object_type: 'text', text: `${m.capTitle}\n${m.capDesc}\n${m.cap}`.slice(0, 200), link: cl, button_title: '캡처 보기' }); }
+  // 문구와 캡처를 한 메시지로 (카카오톡은 이미지가 있으면 글이 4줄까지만 보여서, 캡처는 버튼으로 붙임)
+  const cl = m.cap && { web_url: m.cap, mobile_web_url: m.cap };
+  const buttons = [...(cl ? [{ title: '캡처 보기', link: cl }] : []), { title: '대시보드 보기', link }];
+  for (const [n, text] of m.texts.entries()) await kakaoSend(token, { object_type: 'text', text: n ? text : prefix + text, link, ...(n === m.texts.length - 1 ? { buttons } : { button_title: '대시보드 보기' }) });
 }
 const REPORT_COLS = "i.id, i.company, i.keyword, i.top_n, i.target, i.cycle_from, i.closed_at, i.round, c.name company_name";
 // 평일: 오늘 마감된 건 (전날까지 못 보낸 건 포함) / 금요일: 토·일 마감 예정 건까지 미리 / 주말: 보내지 않음
@@ -537,7 +534,7 @@ export async function onRequest({ request: req, env }) {
       const msg = await buildReport(env, url.origin, it, b.date);
       if (m === 'POST') {
         if (me.role !== 'admin') return bad('관리자만 쓸 수 있는 메뉴예요', 403);
-        await sendReport(env, msg, '[테스트] 마감 보고 카톡 시험 발송이에요. 업체에 전달하지 마세요');
+        await sendReport(env, msg, '[시험 발송] ');
       }
       return j(msg);
     }
