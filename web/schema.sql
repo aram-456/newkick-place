@@ -126,3 +126,18 @@ INSERT OR IGNORE INTO checks (item_id, date, rank, in_top, top_list, ads, cap_ke
 
 -- 2026-12-28: 24시포인트 담당자 확인 노출 12/25~27 의 표시 순위를 4위로 (rank 가 비어 있을 때만, 반복 적용해도 같음)
 UPDATE checks SET rank=4 WHERE item_id=6 AND source='staff:2026-12-28' AND rank IS NULL;
+
+-- 2026-12-28: 마감 보고 카톡 발송 기록 (같은 항목·같은 마감일은 한 번만 발송)
+CREATE TABLE IF NOT EXISTS reports (
+  item_id     INTEGER NOT NULL,
+  close_date  TEXT NOT NULL,               -- 마감일 (금요일에 미리 보낸 건은 마감 예정일)
+  status      TEXT,                        -- sending / sent / failed
+  at          TEXT,
+  PRIMARY KEY (item_id, close_date)
+);
+-- 외부 서비스 연결 정보 (AES-GCM 암호문만 저장)
+CREATE TABLE IF NOT EXISTS vault (
+  k           TEXT PRIMARY KEY,
+  v           TEXT NOT NULL,
+  at          TEXT
+);
