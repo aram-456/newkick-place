@@ -164,6 +164,31 @@ async function kakaoSend(token, tmpl) {
 }
 
 // ---------- 마감 보고 ----------
+// 공휴일 (우주항공청 2027년 월력요항, 대체공휴일 포함). 임시공휴일과 다음 해 공휴일은 공개 달력에서 하루 한 번 받아 더함
+const HOLIDAYS = ['2027-01-01', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09', '2027-03-01', '2027-05-01', '2027-05-03', '2027-05-05', '2027-05-13', '2027-06-06',
+  '2027-07-17', '2027-07-19', '2027-08-15', '2027-08-16', '2027-09-14', '2027-09-15', '2027-09-16', '2027-10-03', '2027-10-04', '2027-10-09', '2027-10-11', '2027-12-25', '2027-12-27'];
+async function holidays(env) {
+  let c = await vaultGet(env, 'holidays').catch(() => null);
+  if (!c || Date.now() - c.at > 864e5) {
+    try {   // 받지 못하면 저장해 둔 목록과 위 목록을 그대로 사용
+      const r = await fetch('https://holidays.hyunbin.page/basic.json', { signal: AbortSignal.timeout(5000) });
+      const all = await r.json(), y = +kst().slice(0, 4), days = [];
+      for (const k of [y, y + 1]) {
+        const d = Object.keys(all[k] || {}).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x));
+        if (d.length >= 10 && d.length <= 40) days.push(...d);
+      }
+      if (days.length) { c = { at: Date.now(), days }; await vaultPut(env, 'holidays', c); }
+    } catch (e) { /* 다음 실행 때 다시 시도 */ }
+  }
+  return new Set([...HOLIDAYS, ...(c ? c.days : [])]);
+}
+const isBiz = (d, hol) => dow(d) !== 0 && dow(d) !== 6 && !hol.has(d);
+// 보고 보내는 날 = 마감일 직전 영업일
+function sendDay(close, hol) {
+  let d = plusDay(close, -1);
+  for (let n = 0; n < 20 && !isBiz(d, hol); n++) d = plusDay(d, -1);
+  return d;
+}
 // 문구 1건에 최근 캡처 버튼을 붙임 (200자 넘으면 문구만 나눔). 순위와 캡처는 자동 체크로 실제 확인한 기록만 사용
 async function buildReport(env, origin, it, date) {
   const today = kst(), url = `${origin}/c/${it.company}`;
@@ -188,24 +213,30 @@ async function sendReport(env, m, prefix = '') {
   for (const [n, text] of m.texts.entries()) await kakaoSend(token, { object_type: 'text', text: n ? text : prefix + text, link, ...(n === m.texts.length - 1 ? { buttons } : { button_title: '대시보드 보기' }) });
 }
 const REPORT_COLS = "i.id, i.company, i.keyword, i.top_n, i.target, i.cycle_from, i.closed_at, i.round, c.name company_name";
-// 마감 하루 전 오후에 미리 / 금요일: 토·일·월 마감 예정 건까지 / 주말: 보내지 않음 / 미리 못 보낸 채 마감된 건은 평일에 바로
+// 마감일 직전 영업일 오후에 미리 (주말·공휴일에는 보내지 않음) / 미리 못 보낸 채 마감된 건은 다음 영업일에 바로
 async function dueReports(env) {
-  const DB = env.DB, today = kst(), w = dow(today), out = [];
-  if (w === 0 || w === 6) return out;
+  const DB = env.DB, today = kst(), hol = await holidays(env), out = [];
+  if (!isBiz(today, hol)) return out;
   const { results: closed } = await DB.prepare(`SELECT ${REPORT_COLS} FROM items i JOIN companies c ON c.slug=i.company
     WHERE i.close_kind='done' AND i.closed_at>=? AND i.closed_at<=? AND c.active=1
     AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.item_id=i.id AND r.close_date=i.closed_at AND r.status='sent')
-    AND NOT EXISTS (SELECT 1 FROM items x WHERE x.company=i.company AND x.keyword=i.keyword AND x.place_id=i.place_id AND x.round>i.round)`).bind(plusDay(today, -3), today).all();
+    AND NOT EXISTS (SELECT 1 FROM items x WHERE x.company=i.company AND x.keyword=i.keyword AND x.place_id=i.place_id AND x.round>i.round)`).bind(plusDay(today, -7), today).all();
   for (const it of closed) out.push({ it, date: it.closed_at });
   const { results: act } = await DB.prepare(`SELECT ${REPORT_COLS}, (SELECT COUNT(*) FROM checks k WHERE k.item_id=i.id AND k.in_top=1 AND k.date>=COALESCE(i.cycle_from,'0000')) done
     FROM items i JOIN companies c ON c.slug=i.company WHERE i.active=1 AND c.active=1`).all();
   for (const it of act) {
     const left = it.target - it.done;   // 오늘 체크까지 반영한 남은 노출일 = 마감까지 남은 날
-    if (left < 1 || left > (w === 5 ? 3 : 1)) continue;
     const date = plusDay(today, left);
+    if (left < 1 || sendDay(date, hol) !== today) continue;
     if (!(await DB.prepare("SELECT 1 FROM reports WHERE item_id=? AND close_date=? AND status='sent'").bind(it.id, date).first())) out.push({ it, date });
   }
   return out;
+}
+async function reportPlan(env) {
+  const today = kst(), hol = await holidays(env);
+  const { results } = await env.DB.prepare(`SELECT i.id, i.keyword, i.target, c.name company_name, (SELECT COUNT(*) FROM checks k WHERE k.item_id=i.id AND k.in_top=1 AND k.date>=COALESCE(i.cycle_from,'0000')) done,
+    EXISTS (SELECT 1 FROM checks k WHERE k.item_id=i.id AND k.date=? AND k.in_top IS NOT NULL) today_done FROM items i JOIN companies c ON c.slug=i.company WHERE i.active=1 AND c.active=1 ORDER BY i.id`).bind(today).all();
+  return results.map(i => { const close = plusDay(today, i.target - i.done - (i.today_done ? 0 : 1)); return { item: i.id, name: i.company_name + ' ' + i.keyword, close, send: sendDay(close, hol) }; });
 }
 async function sendReports(env, origin) {
   const due = await dueReports(env), res = { sent: 0, failed: 0, errors: [] };
@@ -528,7 +559,7 @@ export async function onRequest({ request: req, env }) {
     }
     if (p === 'admin/report') {                           // GET = 문구 미리보기 / POST = 내 카톡으로 시험 발송 (발송 기록에는 남기지 않음)
       const b = m === 'POST' ? await req.json().catch(() => ({})) : Object.fromEntries(url.searchParams);
-      if (!b.item) return j({ due: (await dueReports(env)).map(x => ({ item: x.it.id, date: x.date })) });
+      if (!b.item) return j({ due: (await dueReports(env)).map(x => ({ item: x.it.id, date: x.date })), plan: await reportPlan(env), holidays: [...await holidays(env)].filter(d => d > kst()).sort() });
       const it = await env.DB.prepare(`SELECT ${REPORT_COLS} FROM items i JOIN companies c ON c.slug=i.company WHERE i.id=?`).bind(+b.item).first();
       if (!it || !/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) return bad('항목과 날짜를 확인해 주세요');
       const msg = await buildReport(env, url.origin, it, b.date);
