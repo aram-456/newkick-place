@@ -56,7 +56,7 @@ function dayChips(checks, today, n, topN, onClickName, from) {
     const cls = !c ? '' : c.in_top === null || c.in_top === undefined ? 'err' : c.in_top ? 'ok' : 'out';
     const v = !c ? '-' : cls === 'err' ? '!' : isStaff(c) ? '노출' : c.in_top ? c.rank : '밖';
     const click = c && c.cap_key ? ` onclick="${onClickName}('${d}')"` : '';
-    h += `<button class="dd ${cls} ${isStaff(c) ? 'staff' : ''} ${d === today ? 'today' : ''}"${click} title="${md(d)}(${wd(d)}) ${!c ? '기록 없음' : rankText({ ...c, top_n: topN })}"><i>${md(d)}</i><b>${v}</b>${isStaff(c) ? '<em>담당자 확인</em>' : ''}</button>`;
+    h += `<button class="dd ${cls} ${isStaff(c) ? 'staff' : ''} ${d === today ? 'today' : ''}"${click} title="${md(d)}(${wd(d)}) ${!c ? '기록 없음' : rankText({ ...c, top_n: topN })}"><i>${md(d)}</i><b>${v}</b></button>`;
   }
   return `<div class="days">${h}</div>`;
 }
