@@ -108,8 +108,131 @@ async function dispatch(env, inputs) {
   return { ok: r.status === 204, reason: r.status === 204 ? '' : 'GitHub ' + r.status + ' ' + (await r.text()).slice(0, 120) };
 }
 const pending = async env => (await env.DB.prepare(
-  `SELECT COUNT(*) n FROM items i JOIN companies c ON c.slug=i.company WHERE i.active=1 AND c.active=1
+  `SELECT COUNT(*) n FROM items i JOIN companies c ON c.slug=i.company WHERE i.active=1 AND c.active=1 AND (i.cycle_from IS NULL OR i.cycle_from<='${kst()}')
    AND NOT EXISTS (SELECT 1 FROM checks k WHERE k.item_id=i.id AND k.date=? AND k.in_top IS NOT NULL)`).bind(kst()).first()).n;
+
+// ---------- 오후 4시 재체크 ----------
+// 대상 = 추적 중 + 오늘 아침 체크로 목표를 채워 마감된 항목 (마감 보고에 최종 순위를 쓰기 위해)
+const PM_WHERE = "c.active=1 AND (i.cycle_from IS NULL OR i.cycle_from<=?1) AND (i.active=1 OR (i.close_kind='done' AND i.closed_at=?1))";
+const pmTargets = async env => (await env.DB.prepare(`SELECT COUNT(*) n FROM items i JOIN companies c ON c.slug=i.company WHERE ${PM_WHERE}`).bind(kst()).first()).n;
+const pmDone = async env => !!(await env.DB.prepare("SELECT 1 FROM runs WHERE date=? AND slot='afternoon' AND status='done' AND at>=? LIMIT 1").bind(kst(), kst() + ' 15:55').first());
+const isPmTime = () => nowKst().slice(11) >= '15:55';
+const addRun = (env, slot, status, detail) => env.DB.prepare('INSERT INTO runs (date, slot, status, detail, at) VALUES (?,?,?,?,?)').bind(kst(), slot, status, String(detail || '').slice(0, 300), nowKst()).run();
+
+// ---------- 카카오톡 '나와의 채팅' (연결 정보는 암호화해서 보관) ----------
+const plusDay = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const dow = d => new Date(d + 'T00:00:00Z').getUTCDay();
+const mdk = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`;
+async function vaultKey(env) {
+  return crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', enc.encode('vault:' + env.SESSION_SECRET)), 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+async function vaultGet(env, k) {
+  const r = await env.DB.prepare('SELECT v FROM vault WHERE k=?').bind(k).first();
+  if (!r) return null;
+  const [iv, ct] = r.v.split('.');
+  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64u(iv) }, await vaultKey(env), unb64u(ct))));
+}
+async function vaultPut(env, k, obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await vaultKey(env), enc.encode(JSON.stringify(obj)));
+  await env.DB.prepare('INSERT INTO vault (k, v, at) VALUES (?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, at=excluded.at').bind(k, b64u(iv) + '.' + b64u(ct), nowKst()).run();
+}
+async function kakaoRefresh(env, s) {
+  const r = await fetch('https://kauth.kakao.com/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded;charset=utf-8' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', client_id: s.rest_api_key, client_secret: s.client_secret, refresh_token: s.refresh_token }).toString() });
+  const d = await r.json().catch(() => ({}));
+  if (!d.access_token) throw new Error('카카오 연결 갱신 실패 ' + r.status + ' ' + (d.error_code || d.error || ''));
+  s.access_token = d.access_token; s.access_expires_at = Date.now() + d.expires_in * 1000;
+  if (d.refresh_token) { s.refresh_token = d.refresh_token; s.refresh_expires_at = Date.now() + d.refresh_token_expires_in * 1000; }
+  await vaultPut(env, 'kakao', s);
+  return s;
+}
+async function kakaoToken(env) {
+  const s = await vaultGet(env, 'kakao');
+  if (!s) throw new Error('카카오톡 연결 전');
+  return (!s.access_token || Date.now() > s.access_expires_at - 600000 ? await kakaoRefresh(env, s) : s).access_token;
+}
+// 연결이 끊기지 않도록 만료 25일 전부터 자동 연장
+async function kakaoKeep(env) {
+  const s = await vaultGet(env, 'kakao');
+  if (s && s.refresh_expires_at && s.refresh_expires_at - Date.now() < 25 * 864e5) await kakaoRefresh(env, s);
+}
+async function kakaoSend(token, tmpl) {
+  const r = await fetch('https://kapi.kakao.com/v2/api/talk/memo/default/send', { method: 'POST',
+    headers: { Authorization: 'Bearer ' + token, 'content-type': 'application/x-www-form-urlencoded;charset=utf-8' }, body: new URLSearchParams({ template_object: JSON.stringify(tmpl) }).toString() });
+  if (r.status !== 200) throw new Error('카카오톡 발송 실패 ' + r.status + ' ' + (await r.text()).slice(0, 120));
+}
+
+// ---------- 마감 보고 ----------
+// 문구 1건(200자 넘으면 나눔) + 최근 캡처 1건. 순위와 캡처는 자동 체크로 실제 확인한 기록만 사용
+async function buildReport(env, origin, it, date) {
+  const today = kst(), url = `${origin}/c/${it.company}`;
+  const c = await env.DB.prepare("SELECT date, rank, in_top, cap_key, at FROM checks WHERE item_id=? AND in_top IS NOT NULL AND COALESCE(source,'') NOT LIKE 'staff:%' AND COALESCE(source,'') NOT LIKE 'fill:%' ORDER BY date DESC LIMIT 1").bind(it.id).first();
+  const day = '일월화수목금토'[dow(date)] + '요일';
+  const rank = !c ? '확인 전' : (c.in_top ? c.rank + '위' : it.top_n + '위 밖') + (c.date === today ? '' : ` (${mdk(c.date)} 기준)`);
+  const head = `안녕하세요,\n\n${it.keyword} 네이버 플레이스 상위노출이 ` + (date < today
+    ? `${day}(${mdk(date)})에 마감되었습니다. 연장 여부를 회신 주시면 바로 이어서 집행하겠습니다.`
+    : `${date === today ? `오늘(${mdk(date)})` : `이번 주 ${day}(${mdk(date)})에`} 마감될 예정입니다. 연장 여부를 미리 회신 주시면 ${mdk(plusDay(date, 1))}부터 공백 없이 이어서 집행하겠습니다.`);
+  const tail = `- 현재 순위: ${rank}\n- 대시보드: ${url}\n\n감사합니다!`;
+  const full = head + '\n\n' + tail;
+  return { texts: full.length <= 200 ? [full] : [head, tail], url, cap: c && c.cap_key ? `${origin}/api/cap/${c.cap_key}` : null,
+    capTitle: `${it.company_name} · ${it.keyword} ${rank}`, capDesc: c && c.at ? `${mdk(c.at.slice(0, 10))} ${c.at.slice(11)} 캡처` : '' };
+}
+async function sendReport(env, m, prefix = '') {
+  const token = await kakaoToken(env), link = { web_url: m.url, mobile_web_url: m.url };
+  if (prefix) await kakaoSend(token, { object_type: 'text', text: prefix, link, button_title: '대시보드 보기' });
+  for (const text of m.texts) await kakaoSend(token, { object_type: 'text', text, link, button_title: '대시보드 보기' });
+  if (!m.cap) return;
+  const cl = { web_url: m.cap, mobile_web_url: m.cap };
+  try {
+    await kakaoSend(token, { object_type: 'feed', content: { title: m.capTitle, description: m.capDesc, image_url: m.cap, link: cl }, buttons: [{ title: '캡처 크게 보기', link: cl }, { title: '대시보드 보기', link }] });
+  } catch { await kakaoSend(token, { object_type: 'text', text: `${m.capTitle}\n${m.capDesc}\n${m.cap}`.slice(0, 200), link: cl, button_title: '캡처 보기' }); }
+}
+const REPORT_COLS = "i.id, i.company, i.keyword, i.top_n, i.target, i.cycle_from, i.closed_at, i.round, c.name company_name";
+// 평일: 오늘 마감된 건 (전날까지 못 보낸 건 포함) / 금요일: 토·일 마감 예정 건까지 미리 / 주말: 보내지 않음
+async function dueReports(env) {
+  const DB = env.DB, today = kst(), w = dow(today), out = [];
+  if (w === 0 || w === 6) return out;
+  const { results: closed } = await DB.prepare(`SELECT ${REPORT_COLS} FROM items i JOIN companies c ON c.slug=i.company
+    WHERE i.close_kind='done' AND i.closed_at>=? AND i.closed_at<=? AND c.active=1
+    AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.item_id=i.id AND r.close_date=i.closed_at AND r.status='sent')
+    AND NOT EXISTS (SELECT 1 FROM items x WHERE x.company=i.company AND x.keyword=i.keyword AND x.place_id=i.place_id AND x.round>i.round)`).bind(plusDay(today, -3), today).all();
+  for (const it of closed) out.push({ it, date: it.closed_at });
+  if (w === 5) {
+    const { results: act } = await DB.prepare(`SELECT ${REPORT_COLS}, (SELECT COUNT(*) FROM checks k WHERE k.item_id=i.id AND k.in_top=1 AND k.date>=COALESCE(i.cycle_from,'0000')) done
+      FROM items i JOIN companies c ON c.slug=i.company WHERE i.active=1 AND c.active=1`).all();
+    for (const it of act) {
+      const left = it.target - it.done;
+      if (left !== 1 && left !== 2) continue;
+      const date = plusDay(today, left);
+      if (!(await DB.prepare("SELECT 1 FROM reports WHERE item_id=? AND close_date=? AND status='sent'").bind(it.id, date).first())) out.push({ it, date });
+    }
+  }
+  return out;
+}
+async function sendReports(env, origin) {
+  const due = await dueReports(env), res = { sent: 0, failed: 0, errors: [] };
+  for (const { it, date } of due) {
+    // 같은 마감일 보고는 한 번만 (동시에 실행돼도 먼저 잡은 쪽만 발송)
+    const stale = new Date(Date.now() + 9 * 3600e3 - 15 * 60e3).toISOString().slice(0, 16).replace('T', ' ');
+    const got = await env.DB.prepare(`INSERT INTO reports (item_id, close_date, status, at) VALUES (?,?,'sending',?)
+      ON CONFLICT(item_id, close_date) DO UPDATE SET status='sending', at=excluded.at WHERE reports.status='failed' OR (reports.status='sending' AND reports.at<?)`).bind(it.id, date, nowKst(), stale).run();
+    if (!got.meta.changes) continue;
+    const label = `${it.company_name} ${it.keyword} ${mdk(date)} 마감`;
+    try {
+      await sendReport(env, await buildReport(env, origin, it, date));
+      await env.DB.prepare("UPDATE reports SET status='sent', at=? WHERE item_id=? AND close_date=?").bind(nowKst(), it.id, date).run();
+      await addRun(env, 'report', 'done', label + ' 카톡 발송');
+      res.sent++;
+    } catch (e) {
+      const msg = String(e && e.message || e).slice(0, 150);
+      await env.DB.prepare("UPDATE reports SET status='failed', at=? WHERE item_id=? AND close_date=?").bind(nowKst(), it.id, date).run();
+      await addRun(env, 'report', 'failed', label + ' · ' + msg);
+      res.failed++; res.errors.push(msg);
+    }
+  }
+  return res;
+}
 
 // ---------- 체크 봇 / 타이머 (INGEST_TOKEN) ----------
 async function ingest(p, req, env, url) {
@@ -119,6 +242,18 @@ async function ingest(p, req, env, url) {
 
   if (p === 'ingest/cron' && req.method === 'POST') {          // 오전 7시 타이머 (newkick-cron)
     const slot = url.searchParams.get('slot') || 'morning';
+    if (slot === 'afternoon' || slot === 'afternoon-verify') {   // 16:00 재체크 / 16:35 점검 (재체크가 끝나지 않았을 때만 다시 실행)
+      const n = await pmTargets(env);
+      if (!n || (slot === 'afternoon-verify' && await pmDone(env))) return j({ ok: true, skip: true });
+      const d = await dispatch(env, { slot: 'afternoon', ids: '', force: 'true' });
+      await addRun(env, 'cron:' + slot, d.ok ? 'started' : 'failed', d.ok ? `대상 ${n}건` : d.reason);
+      return j({ ok: d.ok, pending: n, reason: d.reason });
+    }
+    if (slot === 'report' || slot === 'report-final') {   // 17:05 / 17:35 보고 점검 (재체크 직후 이미 보냈으면 할 일 없음)
+      await kakaoKeep(env).catch(e => addRun(env, 'report', 'failed', String(e && e.message || e)));
+      if (slot === 'report' && !(await pmDone(env))) return j({ ok: true, wait: true });
+      return j({ ok: true, ...(await sendReports(env, url.origin)) });
+    }
     const n = await pending(env);
     if (!n) { await DB.prepare('INSERT INTO runs (date, slot, status, detail, at) VALUES (?,?,?,?,?)').bind(kst(), 'cron:' + slot, 'skip', '오늘 체크 완료', nowKst()).run(); return j({ ok: true, skip: true }); }
     const d = await dispatch(env, { slot, ids: '', force: 'false' });
@@ -128,10 +263,15 @@ async function ingest(p, req, env, url) {
   if (p === 'ingest/items') {                                   // 체크할 항목
     const ids = (url.searchParams.get('ids') || '').split(',').map(Number).filter(Boolean);
     const force = url.searchParams.get('force') === '1';
+    if (url.searchParams.get('slot') === 'afternoon' && !ids.length) {
+      const { results } = await DB.prepare(`SELECT i.id, i.keyword, i.place_id, i.place_name, i.top_n, c.name company_name FROM items i JOIN companies c ON c.slug=i.company WHERE ${PM_WHERE} ORDER BY i.id`).bind(kst()).all();
+      return j({ date: kst(), items: results });
+    }
     let sql = `SELECT i.id, i.keyword, i.place_id, i.place_name, i.top_n, c.name company_name FROM items i JOIN companies c ON c.slug=i.company
       WHERE c.active=1`;
     const a = [];
     if (ids.length) sql += ` AND i.id IN (${ids.map(() => '?').join(',')})`, a.push(...ids);
+    else sql += ' AND (i.cycle_from IS NULL OR i.cycle_from<=?)', a.push(kst());   // 시작일 전 항목 제외
     if (!(ids.length && force)) sql += ' AND i.active=1';   // 마감 항목도 번호 지정 + 강제 체크면 확인 가능 (보고용)
     if (!force) sql += ' AND NOT EXISTS (SELECT 1 FROM checks k WHERE k.item_id=i.id AND k.date=? AND k.in_top IS NOT NULL)', a.push(kst());
     const { results } = await DB.prepare(sql + ' ORDER BY i.id').bind(...a).all();
@@ -146,8 +286,13 @@ async function ingest(p, req, env, url) {
   if (p === 'ingest/result' && req.method === 'POST') {
     const b = await req.json();
     const d = kst();
-    const ex = await DB.prepare('SELECT in_top FROM checks WHERE item_id=? AND date=?').bind(+b.item_id, d).first();
+    const ex = await DB.prepare('SELECT in_top, rank FROM checks WHERE item_id=? AND date=?').bind(+b.item_id, d).first();
     if (ex && ex.in_top !== null && b.error) return j({ ok: true, kept: true });   // 오늘 정상 기록이 있으면 오류로 덮지 않음
+    // 오후 재체크는 미노출 -> 노출, 또는 더 높은 순위일 때만 반영. 아니면 오전 기록·캡처를 그대로 둠
+    if (b.slot === 'afternoon' && ex && ex.in_top !== null && !(b.in_top && (!ex.in_top || ex.rank === null || b.rank < ex.rank))) {
+      if (b.cap_key) await env.CAPS.delete(b.cap_key).catch(() => {});
+      return j({ ok: true, kept: true });
+    }
     await DB.prepare(`INSERT INTO checks (item_id, date, rank, in_top, top_list, ads, cap_key, error, source, at) VALUES (?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(item_id, date) DO UPDATE SET rank=excluded.rank, in_top=excluded.in_top, top_list=excluded.top_list, ads=excluded.ads,
       cap_key=COALESCE(excluded.cap_key, checks.cap_key), error=excluded.error, source=excluded.source, at=excluded.at`)
@@ -163,11 +308,12 @@ async function ingest(p, req, env, url) {
         closed = true;
       }
     }
-    return j({ ok: true, closed });
+    return j({ ok: true, closed, applied: true });
   }
   if (p === 'ingest/run' && req.method === 'POST') {
     const b = await req.json();
     await DB.prepare('INSERT INTO runs (date, slot, status, detail, at) VALUES (?,?,?,?,?)').bind(kst(), b.slot || 'run', b.status || 'done', String(b.detail || '').slice(0, 300), nowKst()).run();
+    if (b.slot === 'afternoon' && b.status !== 'failed' && isPmTime()) return j({ ok: true, report: await sendReports(env, url.origin) });   // 오전·오후 체크가 모두 끝나면 바로 마감 보고
     return j({ ok: true });
   }
   return bad('없는 경로', 404);
@@ -341,10 +487,13 @@ export async function onRequest({ request: req, env }) {
         const o = await env.DB.prepare('SELECT * FROM items WHERE id=?').bind(id).first();
         if (!o) return bad('없는 항목이에요', 404);
         if (o.active) await env.DB.prepare("UPDATE items SET active=0, closed_at=?, close_kind=COALESCE(close_kind,'manual') WHERE id=?").bind(kst(), id).run();
+        // 오늘 노출이 지난 회차에 이미 집계됐으면 새 회차는 내일부터 (하루가 두 회차에 겹쳐 집계되지 않게)
+        const used = await env.DB.prepare('SELECT 1 FROM checks WHERE item_id=? AND date=? AND in_top=1').bind(id, kst()).first();
+        const from = used ? kst(1) : kst();
         const nr = await env.DB.prepare('INSERT INTO items (company, keyword, place_id, place_name, place_url, top_n, target, cycle_from, round, memo) VALUES (?,?,?,?,?,?,?,?,?,?) RETURNING id')
-          .bind(o.company, o.keyword, o.place_id, o.place_name, o.place_url, o.top_n, Math.min(Math.max(+b.target || o.target || 25, 1), 365), kst(), (o.round || 1) + 1, o.memo || '').first();
+          .bind(o.company, o.keyword, o.place_id, o.place_name, o.place_url, o.top_n, Math.min(Math.max(+b.target || o.target || 25, 1), 365), from, (o.round || 1) + 1, o.memo || '').first();
         await logEv(env, req, me.login, 'item_extend', o.keyword + ' ' + ((o.round || 1) + 1) + '회차');
-        return j({ ok: true, id: nr.id, round: (o.round || 1) + 1 });
+        return j({ ok: true, id: nr.id, round: (o.round || 1) + 1, start: from });
       }
       if (b.link) {
         const pid = await resolvePlace(b.link);
@@ -368,6 +517,29 @@ export async function onRequest({ request: req, env }) {
       const d = await dispatch(env, { slot: 'manual', ids, force: b.force === false ? 'false' : 'true' });
       await env.DB.prepare('INSERT INTO runs (date, slot, status, detail, at) VALUES (?,?,?,?,?)').bind(kst(), 'manual:' + me.login, d.ok ? 'started' : 'failed', d.ok ? (ids ? '항목 ' + ids : '전체') : d.reason, nowKst()).run();
       return d.ok ? j({ ok: true }) : bad(d.reason, 500);
+    }
+    if (p === 'admin/kakao') {                            // 카카오톡 연결 (관리자만, 키 값은 돌려주지 않음)
+      if (me.role !== 'admin') return bad('관리자만 쓸 수 있는 메뉴예요', 403);
+      if (m === 'POST') {
+        const b = await req.json().catch(() => ({}));
+        if (!b.rest_api_key || !b.client_secret || !b.refresh_token) return bad('연결 정보가 부족해요');
+        await kakaoRefresh(env, { rest_api_key: String(b.rest_api_key), client_secret: String(b.client_secret), refresh_token: String(b.refresh_token), refresh_expires_at: +b.refresh_expires_at || 0 });
+        await logEv(env, req, me.login, 'kakao_connect', null);
+      }
+      const s = await vaultGet(env, 'kakao');
+      return j({ connected: !!s, expires: s && s.refresh_expires_at ? new Date(s.refresh_expires_at + 9 * 3600e3).toISOString().slice(0, 10) : null });
+    }
+    if (p === 'admin/report') {                           // GET = 문구 미리보기 / POST = 내 카톡으로 시험 발송 (발송 기록에는 남기지 않음)
+      const b = m === 'POST' ? await req.json().catch(() => ({})) : Object.fromEntries(url.searchParams);
+      if (!b.item) return j({ due: (await dueReports(env)).map(x => ({ item: x.it.id, date: x.date })) });
+      const it = await env.DB.prepare(`SELECT ${REPORT_COLS} FROM items i JOIN companies c ON c.slug=i.company WHERE i.id=?`).bind(+b.item).first();
+      if (!it || !/^\d{4}-\d{2}-\d{2}$/.test(b.date || '')) return bad('항목과 날짜를 확인해 주세요');
+      const msg = await buildReport(env, url.origin, it, b.date);
+      if (m === 'POST') {
+        if (me.role !== 'admin') return bad('관리자만 쓸 수 있는 메뉴예요', 403);
+        await sendReport(env, msg, '[테스트] 마감 보고 카톡 시험 발송이에요. 업체에 전달하지 마세요');
+      }
+      return j(msg);
     }
     if (p === 'admin/companies' && m === 'PATCH') {
       const b = await req.json();
