@@ -397,6 +397,25 @@ export async function onRequest({ request: req, env }) {
     }
     if (p === 'logout') return j({ ok: true }, 200, { 'set-cookie': cookie('', 0) });
 
+    // 바이럴 월 완료 보고를 내 카톡으로 (바이럴 서버가 호출). 요청 내용은 믿지 않고, 서명된 링크로 바이럴 서버에 다시 물어 '발송 대기'인 건만 한 번 보냄
+    if (p === 'hook/viral-report' && m === 'POST') {
+      const b = await req.json().catch(() => ({})), k = String(b.k || ''), V = 'https://newkick-viral.pages.dev';
+      if (!/^[a-z0-9]{3,20}\.\d{4}-\d{2}\.[\w-]{16}$/.test(k)) return bad('잘못된 요청이에요');
+      const r = await fetch(V + '/api/report_msg?k=' + encodeURIComponent(k)), d = await r.json().catch(() => ({}));
+      const link = (String(d.text || '').match(/https:\/\/newkick-viral\.pages\.dev\/b\/[\w-]+/) || [])[0];
+      if (r.status !== 200 || !d.send || !link) return bad('보낼 보고가 없어요', 409);
+      const id = 'viral:' + k.split('.').slice(0, 2).join('.') + ':' + d.send;      // 같은 달 같은 차수는 한 번만
+      const got = await env.DB.prepare("INSERT OR IGNORE INTO vault (k, v, at) VALUES (?,'sent',?)").bind(id, nowKst()).run();
+      if (!got.meta.changes) return j({ ok: true, already: true });
+      const n = x => Math.min(Math.max(parseInt(x) || 0, 0), 999), copy = V + '/msg?k=' + k, L = u => ({ web_url: u, mobile_web_url: u });
+      try {
+        await kakaoSend(await kakaoToken(env), { object_type: 'text', link: L(copy), buttons: [{ title: '전체 문구 복사', link: L(copy) }, { title: '보고서 보기', link: L(link) }],
+          text: `[NEWKICK] ${String(d.name).slice(0, 40)} ${+String(d.month).slice(5)}월 ${n(b.total)}건 완료\n5위 이내 ${n(b.hit)}건${n(b.redo) ? `\n재작업 예정 ${n(b.redo)}건 있어요. 전달 전 확인해 주세요` : ''}` });
+      } catch (e) { await env.DB.prepare('DELETE FROM vault WHERE k=?').bind(id).run(); throw e; }
+      await addRun(env, 'viral-report', 'done', d.name + ' ' + d.month + ' 카톡 발송');
+      return j({ ok: true });
+    }
+
     // 업체 화면: 로그인 없이 주소(/c/업체주소)로 열람
     if (p === 'data' && m === 'GET') {
       const d = await clientData(env, url.searchParams.get('c') || '', 400);   // 마감 회차 히스토리까지
