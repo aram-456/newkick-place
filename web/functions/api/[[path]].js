@@ -191,7 +191,7 @@ async function clientData(env, slug, days) {
   if (!co) return null;
   const { results: items } = await DB.prepare('SELECT id, keyword, place_id, place_name, place_url, top_n, target, cycle_from, round, closed_at, close_kind, active FROM items WHERE company=? ORDER BY active DESC, id').bind(slug).all();
   const ids = items.map(i => i.id);
-  const checks = ids.length ? (await DB.prepare(`SELECT item_id, date, rank, in_top, top_list, cap_key, at FROM checks WHERE date>=? AND in_top IS NOT NULL AND item_id IN (${ids.map(() => '?').join(',')}) ORDER BY date`)
+  const checks = ids.length ? (await DB.prepare(`SELECT item_id, date, rank, in_top, top_list, cap_key, at, CASE WHEN source LIKE 'staff:%' THEN 1 ELSE 0 END staff FROM checks WHERE date>=? AND in_top IS NOT NULL AND item_id IN (${ids.map(() => '?').join(',')}) ORDER BY date`)
     .bind(kst(-days), ...ids).all()).results : [];
   for (const c of checks) c.top_list = JSON.parse(c.top_list || '[]');
   // 회차별 노출일 수 (그래프 기간과 상관없이 전체 집계)
