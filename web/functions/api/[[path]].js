@@ -565,9 +565,10 @@ export async function onRequest({ request: req, env }) {
         return j({ ok: r.status === 200, status: r.status });
       }
       const text = String(b.text || '').trim(), to = String(b.url || '');
+      const bt = (Array.isArray(b.buttons) ? b.buttons : []).slice(0, 2).map(x => ({ title: String(x.title || '').slice(0, 14), url: String(x.url || '') }));     // 버튼은 최대 2개 (없으면 '보고서 보기' 하나)
       if (!text || text.length > 200) return bad('문구는 1~200자여야 해요');
-      if (!/^https:\/\/newkick(-[a-z]+)?\.pages\.dev\//.test(to)) return bad('주소를 확인해 주세요');
-      await kakaoSend(await kakaoToken(env), { object_type: 'text', text, link: { web_url: to, mobile_web_url: to }, button_title: '보고서 보기' });
+      if (![to, ...bt.map(x => x.url)].every(u => /^https:\/\/newkick(-[a-z]+)?\.pages\.dev\//.test(u)) || bt.some(x => !x.title)) return bad('주소를 확인해 주세요');
+      await kakaoSend(await kakaoToken(env), { object_type: 'text', text, link: { web_url: to, mobile_web_url: to }, ...(bt.length ? { buttons: bt.map(x => ({ title: x.title, link: { web_url: x.url, mobile_web_url: x.url } })) } : { button_title: '보고서 보기' }) });
       await logEv(env, req, me.login, 'kakao_send', text.slice(0, 60));
       return j({ ok: true });
     }
