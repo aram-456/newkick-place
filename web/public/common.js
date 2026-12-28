@@ -13,7 +13,9 @@ async function api(path, opt = {}) {
   if (!r.ok) throw new Error(d.error || '요청 실패 (' + r.status + ')');
   return d;
 }
-const rankText = c => !c ? '체크 전' : c.in_top === null || c.in_top === undefined ? '오류' : c.in_top ? c.rank + '위' : (c.top_n || 5) + '위 밖';
+// 담당자 확인 기록 (자동 체크가 아님): 순위 숫자 없이 노출 여부만 표시, 캡처는 실제 촬영 시각을 그대로 표시
+const isStaff = c => !!c && (c.staff === 1 || String(c.source || '').startsWith('staff:'));
+const rankText = c => !c ? '체크 전' : c.in_top === null || c.in_top === undefined ? '오류' : isStaff(c) ? '노출 · 담당자 확인' : c.in_top ? c.rank + '위' : (c.top_n || 5) + '위 밖';
 
 // 순위 추이 그래프 (위로 갈수록 상위). 순위 밖은 맨 아래 줄
 function chart(checks, today, days, topN) {
@@ -52,9 +54,9 @@ function dayChips(checks, today, n, topN, onClickName, from) {
     const d = addDays(today, -i), c = by[d];
     if (from && d < from) continue;
     const cls = !c ? '' : c.in_top === null || c.in_top === undefined ? 'err' : c.in_top ? 'ok' : 'out';
-    const v = !c ? '-' : cls === 'err' ? '!' : c.in_top ? c.rank : '밖';
+    const v = !c ? '-' : cls === 'err' ? '!' : isStaff(c) ? '노출' : c.in_top ? c.rank : '밖';
     const click = c && c.cap_key ? ` onclick="${onClickName}('${d}')"` : '';
-    h += `<button class="dd ${cls} ${d === today ? 'today' : ''}"${click} title="${md(d)}(${wd(d)}) ${!c ? '기록 없음' : rankText({ ...c, top_n: topN })}"><i>${md(d)}</i><b>${v}</b></button>`;
+    h += `<button class="dd ${cls} ${isStaff(c) ? 'staff' : ''} ${d === today ? 'today' : ''}"${click} title="${md(d)}(${wd(d)}) ${!c ? '기록 없음' : rankText({ ...c, top_n: topN })}"><i>${md(d)}</i><b>${v}</b>${isStaff(c) ? '<em>담당자 확인</em>' : ''}</button>`;
   }
   return `<div class="days">${h}</div>`;
 }
@@ -72,8 +74,8 @@ function openCap(title, list, date) {
 function drawCap() {
   const c = capCtx.list[capCtx.idx];
   $('#capT').textContent = capCtx.title;
-  $('#capS').textContent = `${md(c.date)}(${wd(c.date)}) ${c.at ? c.at.slice(11) + ' 체크' : ''} · ${c.in_top ? c.rank + '위' : '순위 밖'}`;
-  $('#capI').innerHTML = `<img src="/api/cap/${c.cap_key}" alt="${esc(c.date)} 캡처">`;
+  $('#capS').textContent = isStaff(c) ? `${md(c.date)}(${wd(c.date)}) 노출 · 담당자 확인 / ${c.at ? md(c.at.slice(0, 10)) + ' ' + c.at.slice(11) + ' 촬영 · ' : ''}참고 화면` : `${md(c.date)}(${wd(c.date)}) ${c.at ? c.at.slice(11) + ' 체크' : ''} · ${c.in_top ? c.rank + '위' : '순위 밖'}`;
+  $('#capI').innerHTML = `<img src="/api/cap/${c.cap_key}" alt="${esc(isStaff(c) && c.at ? c.at.slice(0, 10) : c.date)} 캡처">`;
   $('#capP').disabled = capCtx.idx <= 0; $('#capN').disabled = capCtx.idx >= capCtx.list.length - 1;
 }
 function capMove(d) { capCtx.idx = Math.min(Math.max(capCtx.idx + d, 0), capCtx.list.length - 1); drawCap(); }
