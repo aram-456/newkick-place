@@ -1,6 +1,7 @@
 """네이버 플레이스 모바일 순위 체크 + 캡처 (GitHub Actions 에서 실행)
 - 모바일 통합검색(m.search.naver.com) 플레이스 영역에서 광고를 뺀 순위를 셉니다.
 - 캡처는 플레이스 영역만, 광고는 숨기고, 추적 업체는 빨간 테두리로 표시합니다.
+- 오전 7시 체크 + 오후 4시 재체크(SLOT=afternoon). 재체크는 서버가 더 좋은 결과일 때만 반영하고, 끝나면 마감 보고를 보냅니다.
 환경변수: API_URL, INGEST_TOKEN, ONLY_IDS(쉼표), FORCE(1/0), SLOT, RUN_SOURCE
 """
 import json, os, re, secrets, sys, time, urllib.parse, urllib.request
@@ -141,13 +142,13 @@ def check(page, it, date):
 def main():
     if not API or not TOKEN:
         sys.exit("API_URL / INGEST_TOKEN 이 필요합니다")
-    if SOURCE == "github-schedule":   # 예비 예약 실행이 밀려 오후 3시 전에 돌면 그날 기록을 미리 채우지 않도록 건너뜀
+    if SOURCE == "github-schedule":   # 예비 예약 실행이 밀려 새벽에 돌면 그날 기록을 미리 채우지 않도록 건너뜀
         kh = time.gmtime(time.time() + 9 * 3600).tm_hour
-        if kh < 15:
-            log(f"오후 3시 전 예약 실행이라 건너뜀 (한국 {kh}시)")
-            api("POST", "/api/ingest/run", {"slot": SLOT, "status": "skip", "detail": f"오후 3시 전 예약 실행 ({kh}시)"})
+        if kh < 7:
+            log(f"오전 7시 전 예약 실행이라 건너뜀 (한국 {kh}시)")
+            api("POST", "/api/ingest/run", {"slot": SLOT, "status": "skip", "detail": f"오전 7시 전 예약 실행 ({kh}시)"})
             return
-    q = {"force": "1" if FORCE else "0"}
+    q = {"force": "1" if FORCE else "0", "slot": SLOT}
     if ONLY_IDS:
         q["ids"] = ONLY_IDS
     data = api("GET", "/api/ingest/items?" + urllib.parse.urlencode(q))
@@ -156,7 +157,7 @@ def main():
     if not items:
         api("POST", "/api/ingest/run", {"slot": SLOT, "status": "skip", "detail": "체크할 항목 없음"})
         return
-    ok = err = 0
+    ok = err = up = 0
     with sync_playwright() as p:
         br = p.chromium.launch(args=["--disable-blink-features=AutomationControlled"])
         dev = p.devices["iPhone 13"]
@@ -165,7 +166,10 @@ def main():
         for it in items:
             log(f"- 항목 {it['id']}")
             r = check(page, it, date)
-            api("POST", "/api/ingest/result", r)
+            r["slot"] = SLOT
+            sv = api("POST", "/api/ingest/result", r)
+            if sv.get("applied"):
+                up += 1
             if r.get("error"):
                 err += 1
                 log("  ", r["error"])
@@ -175,8 +179,11 @@ def main():
                 log(f"  순위: {r['rank'] or '순위 밖'} (광고 {r['ads']}개 제외)")
             time.sleep(2)
         br.close()
-    api("POST", "/api/ingest/run", {"slot": SLOT, "status": "failed" if err and not ok else "done", "detail": f"정상 {ok}건, 오류 {err}건"})
-    if err:
+    detail = f"정상 {ok}건, 오류 {err}건" + (f" · 더 좋은 결과 {up}건 반영" if SLOT == "afternoon" else "")
+    rep = (api("POST", "/api/ingest/run", {"slot": SLOT, "status": "failed" if err and not ok else "done", "detail": detail}) or {}).get("report") or {}
+    if rep:
+        log(f"마감 보고: 발송 {rep.get('sent', 0)}건, 실패 {rep.get('failed', 0)}건")
+    if err or rep.get("failed"):
         sys.exit(1)   # GitHub 이 실패 알림 메일을 보냄
 
 
