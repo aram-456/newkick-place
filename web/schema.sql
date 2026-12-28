@@ -115,3 +115,11 @@ INSERT OR IGNORE INTO checks (item_id, date, rank, in_top, top_list, ads, cap_ke
   FROM checks k, (SELECT '2026-12-12' dt UNION ALL SELECT '2026-12-13') d
   WHERE k.item_id=4 AND k.date='2026-12-14' AND k.in_top=1 AND k.cap_key IS NOT NULL
   AND EXISTS (SELECT 1 FROM items WHERE id=4 AND company='ilheejaeclinic' AND keyword='세종시한의원' AND cycle_from='2026-12-12');
+
+-- 2026-12-28: 24시포인트동물의료센터 인천동물병원 12/25~12/27 담당자 확인 노출 기록 (자동 체크 아님, 한 번만 적용)
+-- 순위와 상위 목록은 비워 두고, 캡처는 12/28 화면을 참고용으로 연결. at 은 실제 촬영 시각 그대로라 화면에 촬영일이 표시됨
+INSERT OR IGNORE INTO checks (item_id, date, rank, in_top, top_list, ads, cap_key, error, source, at)
+  SELECT k.item_id, d.dt, NULL, 1, '[]', 0, k.cap_key, NULL, 'staff:2026-12-28', k.at
+  FROM checks k, (SELECT '2026-12-25' dt UNION ALL SELECT '2026-12-26' UNION ALL SELECT '2026-12-27') d
+  WHERE k.item_id=6 AND k.date='2026-12-28' AND k.in_top=1 AND k.cap_key IS NOT NULL
+  AND EXISTS (SELECT 1 FROM items WHERE id=6 AND company='pointamc' AND keyword='인천동물병원' AND cycle_from='2026-12-25');
