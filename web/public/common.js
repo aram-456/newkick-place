@@ -92,7 +92,7 @@ function progHtml(i, checks, today) {
   let right;
   if (!i.active && i.closed_at) right = `${i.close_kind === 'done' ? '목표 달성' : ''} 마감 ${md(i.closed_at)}`;
   else if (!left) right = '목표 달성';
-  else right = `남은 ${left}일 · ${i.cycle_from ? md(i.cycle_from) + ' 시작 · ' : ''}마감 예정 ${md(addDays(today, checkedToday ? left : left - 1))}`;
+  else right = `남은 ${left}일 · ${i.cycle_from ? md(i.cycle_from) + ' 시작 · ' : ''}마감 예정 ${md(i.cycle_from && i.cycle_from > today ? addDays(i.cycle_from, left - 1) : addDays(today, checkedToday ? left : left - 1))}`;
   return `<div class="prog"><div class="pt"><span>노출 <b>${done}</b> / ${target}일${i.round > 1 ? ` · ${i.round}회차` : ''}</span><span>${right}</span></div><div class="pb"><i style="width:${pct}%"></i></div></div>`;
 }
 // 오늘 상위 n개 (광고 제외) 목록 상자
