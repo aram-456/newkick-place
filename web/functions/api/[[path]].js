@@ -168,11 +168,13 @@ async function kakaoSend(token, tmpl) {
 async function buildReport(env, origin, it, date) {
   const today = kst(), url = `${origin}/c/${it.company}`;
   const c = await env.DB.prepare("SELECT date, rank, in_top, cap_key, at FROM checks WHERE item_id=? AND in_top IS NOT NULL AND COALESCE(source,'') NOT LIKE 'staff:%' AND COALESCE(source,'') NOT LIKE 'fill:%' ORDER BY date DESC LIMIT 1").bind(it.id).first();
-  const day = '일월화수목금토'[dow(date)] + '요일';
+  const day = '일월화수목금토'[dow(date)] + '요일', wd = dow(date);
+  const near = date === plusDay(today, 1) && wd !== 0 && wd !== 6;   // 평일 하루 전이면 '내일'
+  const week = date <= plusDay(today, (7 - dow(today)) % 7) ? '이번 주' : '다음 주';   // 일요일까지 이번 주
   const rank = !c ? '확인 전' : (c.in_top ? c.rank + '위' : it.top_n + '위 밖') + (c.date === today ? '' : ` (${mdk(c.date)} 기준)`);
   const head = `안녕하세요,\n\n${it.keyword} 네이버 플레이스 상위노출이 ` + (date < today
     ? `${day}(${mdk(date)})에 마감되었습니다. 연장 여부를 회신 주시면 바로 이어서 집행하겠습니다.`
-    : `${date === today ? `오늘(${mdk(date)})` : `이번 주 ${day}(${mdk(date)})에`} 마감될 예정입니다. 연장 여부를 미리 회신 주시면 ${mdk(plusDay(date, 1))}부터 공백 없이 이어서 집행하겠습니다.`);
+    : `${date === today ? `오늘(${mdk(date)})` : near ? `내일(${mdk(date)})` : `${week} ${day}(${mdk(date)})에`} 마감될 예정입니다. 연장 여부를 미리 회신 주시면 ${mdk(plusDay(date, 1))}부터 공백 없이 이어서 집행하겠습니다.`);
   const tail = `- 현재 순위: ${rank}\n- 대시보드: ${url}\n\n감사합니다!`;
   const full = head + '\n\n' + tail;
   return { texts: full.length <= 200 ? [full] : [head, tail], url, cap: c && c.cap_key ? `${origin}/api/cap/${c.cap_key}` : null,
@@ -186,7 +188,7 @@ async function sendReport(env, m, prefix = '') {
   for (const [n, text] of m.texts.entries()) await kakaoSend(token, { object_type: 'text', text: n ? text : prefix + text, link, ...(n === m.texts.length - 1 ? { buttons } : { button_title: '대시보드 보기' }) });
 }
 const REPORT_COLS = "i.id, i.company, i.keyword, i.top_n, i.target, i.cycle_from, i.closed_at, i.round, c.name company_name";
-// 평일: 오늘 마감된 건 (전날까지 못 보낸 건 포함) / 금요일: 토·일 마감 예정 건까지 미리 / 주말: 보내지 않음
+// 마감 하루 전 오후에 미리 / 금요일: 토·일·월 마감 예정 건까지 / 주말: 보내지 않음 / 미리 못 보낸 채 마감된 건은 평일에 바로
 async function dueReports(env) {
   const DB = env.DB, today = kst(), w = dow(today), out = [];
   if (w === 0 || w === 6) return out;
@@ -195,15 +197,13 @@ async function dueReports(env) {
     AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.item_id=i.id AND r.close_date=i.closed_at AND r.status='sent')
     AND NOT EXISTS (SELECT 1 FROM items x WHERE x.company=i.company AND x.keyword=i.keyword AND x.place_id=i.place_id AND x.round>i.round)`).bind(plusDay(today, -3), today).all();
   for (const it of closed) out.push({ it, date: it.closed_at });
-  if (w === 5) {
-    const { results: act } = await DB.prepare(`SELECT ${REPORT_COLS}, (SELECT COUNT(*) FROM checks k WHERE k.item_id=i.id AND k.in_top=1 AND k.date>=COALESCE(i.cycle_from,'0000')) done
-      FROM items i JOIN companies c ON c.slug=i.company WHERE i.active=1 AND c.active=1`).all();
-    for (const it of act) {
-      const left = it.target - it.done;
-      if (left !== 1 && left !== 2) continue;
-      const date = plusDay(today, left);
-      if (!(await DB.prepare("SELECT 1 FROM reports WHERE item_id=? AND close_date=? AND status='sent'").bind(it.id, date).first())) out.push({ it, date });
-    }
+  const { results: act } = await DB.prepare(`SELECT ${REPORT_COLS}, (SELECT COUNT(*) FROM checks k WHERE k.item_id=i.id AND k.in_top=1 AND k.date>=COALESCE(i.cycle_from,'0000')) done
+    FROM items i JOIN companies c ON c.slug=i.company WHERE i.active=1 AND c.active=1`).all();
+  for (const it of act) {
+    const left = it.target - it.done;   // 오늘 체크까지 반영한 남은 노출일 = 마감까지 남은 날
+    if (left < 1 || left > (w === 5 ? 3 : 1)) continue;
+    const date = plusDay(today, left);
+    if (!(await DB.prepare("SELECT 1 FROM reports WHERE item_id=? AND close_date=? AND status='sent'").bind(it.id, date).first())) out.push({ it, date });
   }
   return out;
 }
