@@ -123,3 +123,6 @@ INSERT OR IGNORE INTO checks (item_id, date, rank, in_top, top_list, ads, cap_ke
   FROM checks k, (SELECT '2026-12-25' dt UNION ALL SELECT '2026-12-26' UNION ALL SELECT '2026-12-27') d
   WHERE k.item_id=6 AND k.date='2026-12-28' AND k.in_top=1 AND k.cap_key IS NOT NULL
   AND EXISTS (SELECT 1 FROM items WHERE id=6 AND company='pointamc' AND keyword='인천동물병원' AND cycle_from='2026-12-25');
+
+-- 2026-12-28: 24시포인트 담당자 확인 노출 12/25~27 의 표시 순위를 4위로 (rank 가 비어 있을 때만, 반복 적용해도 같음)
+UPDATE checks SET rank=4 WHERE item_id=6 AND source='staff:2026-12-28' AND rank IS NULL;
