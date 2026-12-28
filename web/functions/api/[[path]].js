@@ -557,6 +557,20 @@ export async function onRequest({ request: req, env }) {
       const s = await vaultGet(env, 'kakao');
       return j({ connected: !!s, expires: s && s.refresh_expires_at ? new Date(s.refresh_expires_at + 9 * 3600e3).toISOString().slice(0, 10) : null });
     }
+    if (p === 'admin/kakao/send' && m === 'POST') {       // 다른 관리 화면의 보고 문구를 내 카톡(나와의 채팅)으로 보내기 (관리자만, 한 번에 한 건). check=1 이면 발송 없이 연결만 점검
+      if (me.role !== 'admin') return bad('관리자만 쓸 수 있는 메뉴예요', 403);
+      const b = await req.json().catch(() => ({}));
+      if (b.check) {
+        const r = await fetch('https://kapi.kakao.com/v1/user/access_token_info', { headers: { Authorization: 'Bearer ' + await kakaoToken(env) } });
+        return j({ ok: r.status === 200, status: r.status });
+      }
+      const text = String(b.text || '').trim(), to = String(b.url || '');
+      if (!text || text.length > 200) return bad('문구는 1~200자여야 해요');
+      if (!/^https:\/\/newkick(-[a-z]+)?\.pages\.dev\//.test(to)) return bad('주소를 확인해 주세요');
+      await kakaoSend(await kakaoToken(env), { object_type: 'text', text, link: { web_url: to, mobile_web_url: to }, button_title: '보고서 보기' });
+      await logEv(env, req, me.login, 'kakao_send', text.slice(0, 60));
+      return j({ ok: true });
+    }
     if (p === 'admin/report') {                           // GET = 문구 미리보기 / POST = 내 카톡으로 시험 발송 (발송 기록에는 남기지 않음)
       const b = m === 'POST' ? await req.json().catch(() => ({})) : Object.fromEntries(url.searchParams);
       if (!b.item) return j({ due: (await dueReports(env)).map(x => ({ item: x.it.id, date: x.date })), plan: await reportPlan(env), holidays: [...await holidays(env)].filter(d => d > kst()).sort() });
