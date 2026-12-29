@@ -416,6 +416,16 @@ export async function onRequest({ request: req, env }) {
       return j({ ok: true });
     }
 
+    // 연장근로 메일 서버(newkick-overtime)의 알림을 내 카톡으로. 토큰은 해시만 두고 비교하며, 문구(직원 정보)는 기록하지 않음
+    if (p === 'hook/overtime' && m === 'POST') {
+      const t = (req.headers.get('authorization') || '').replace(/^Bearer /, '');
+      if (!same(hex(await crypto.subtle.digest('SHA-256', enc.encode(t))), '4b7f542913196d9762ced351edbf7689f0ff77feada9340c793ae842cdcecbe2')) return bad('권한이 없어요', 401);
+      const text = String((await req.json().catch(() => ({}))).text || '').trim(), to = 'https://com.timeinout.kr/OvertimeMng/List';
+      if (!text || text.length > 200) return bad('문구는 1~200자로 보내 주세요');
+      await kakaoSend(await kakaoToken(env), { object_type: 'text', text, link: { web_url: to, mobile_web_url: to }, button_title: '결재 화면 열기' });
+      return j({ ok: true });
+    }
+
     // 업체 화면: 로그인 없이 주소(/c/업체주소)로 열람
     if (p === 'data' && m === 'GET') {
       const d = await clientData(env, url.searchParams.get('c') || '', 400);   // 마감 회차 히스토리까지
