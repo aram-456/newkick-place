@@ -420,9 +420,14 @@ export async function onRequest({ request: req, env }) {
     if (p === 'hook/overtime' && m === 'POST') {
       const t = (req.headers.get('authorization') || '').replace(/^Bearer /, '');
       if (!same(hex(await crypto.subtle.digest('SHA-256', enc.encode(t))), '4b7f542913196d9762ced351edbf7689f0ff77feada9340c793ae842cdcecbe2')) return bad('권한이 없어요', 401);
-      const text = String((await req.json().catch(() => ({}))).text || '').trim(), to = 'https://com.timeinout.kr/OvertimeMng/List';
+      const b = await req.json().catch(() => ({}));
+      if (b.check) {                                      // 발송 없이 연결 점검 + 만료일 (키 값은 돌려주지 않음)
+        const r = await fetch('https://kapi.kakao.com/v1/user/access_token_info', { headers: { Authorization: 'Bearer ' + await kakaoToken(env) } }), s = await vaultGet(env, 'kakao');
+        return j({ ok: r.status === 200, expires: s && s.refresh_expires_at ? new Date(s.refresh_expires_at + 9 * 3600e3).toISOString().slice(0, 10) : null });
+      }
+      const place = b.link === 'place', text = String(b.text || '').trim(), to = place ? 'https://newkick-place.pages.dev/' : 'https://com.timeinout.kr/OvertimeMng/List';
       if (!text || text.length > 200) return bad('문구는 1~200자로 보내 주세요');
-      await kakaoSend(await kakaoToken(env), { object_type: 'text', text, link: { web_url: to, mobile_web_url: to }, button_title: '결재 화면 열기' });
+      await kakaoSend(await kakaoToken(env), { object_type: 'text', text, link: { web_url: to, mobile_web_url: to }, button_title: place ? '플레이스 열기' : '결재 화면 열기' });
       return j({ ok: true });
     }
 
