@@ -117,6 +117,7 @@ const PM_WHERE = "c.active=1 AND (i.cycle_from IS NULL OR i.cycle_from<=?1) AND 
 const pmTargets = async env => (await env.DB.prepare(`SELECT COUNT(*) n FROM items i JOIN companies c ON c.slug=i.company WHERE ${PM_WHERE}`).bind(kst()).first()).n;
 const pmDone = async env => !!(await env.DB.prepare("SELECT 1 FROM runs WHERE date=? AND slot='afternoon' AND status='done' AND at>=? LIMIT 1").bind(kst(), kst() + ' 15:55').first());
 const isPmTime = () => nowKst().slice(11) >= '15:55';
+const isAmTime = () => nowKst().slice(11) >= '07:00' && nowKst().slice(11) < '12:00';
 const addRun = (env, slot, status, detail) => env.DB.prepare('INSERT INTO runs (date, slot, status, detail, at) VALUES (?,?,?,?,?)').bind(kst(), slot, status, String(detail || '').slice(0, 300), nowKst()).run();
 
 // ---------- 카카오톡 '나와의 채팅' (연결 정보는 암호화해서 보관) ----------
@@ -213,8 +214,8 @@ async function sendReport(env, m, prefix = '') {
   for (const [n, text] of m.texts.entries()) await kakaoSend(token, { object_type: 'text', text: n ? text : prefix + text, link, ...(n === m.texts.length - 1 ? { buttons } : { button_title: '대시보드 보기' }) });
 }
 const REPORT_COLS = "i.id, i.company, i.keyword, i.top_n, i.target, i.cycle_from, i.closed_at, i.round, c.name company_name";
-// 마감일 직전 영업일 오후에 미리 (주말·공휴일에는 보내지 않음) / 미리 못 보낸 채 마감된 건은 다음 영업일에 바로
-async function dueReports(env) {
+// 마감일 직전 영업일에 미리 (주말·공휴일에는 보내지 않음). am = 오전 발송: 오늘 오전 체크에서 노출이 확인된 항목만, 나머지는 오후 재체크 뒤 / 미리 못 보낸 채 마감된 건은 다음 영업일에 바로
+async function dueReports(env, am = false) {
   const DB = env.DB, today = kst(), hol = await holidays(env), out = [];
   if (!isBiz(today, hol)) return out;
   const { results: closed } = await DB.prepare(`SELECT ${REPORT_COLS} FROM items i JOIN companies c ON c.slug=i.company
@@ -223,7 +224,7 @@ async function dueReports(env) {
     AND NOT EXISTS (SELECT 1 FROM items x WHERE x.company=i.company AND x.keyword=i.keyword AND x.place_id=i.place_id AND x.round>i.round)`).bind(plusDay(today, -7), today).all();
   for (const it of closed) out.push({ it, date: it.closed_at });
   const { results: act } = await DB.prepare(`SELECT ${REPORT_COLS}, (SELECT COUNT(*) FROM checks k WHERE k.item_id=i.id AND k.in_top=1 AND k.date>=COALESCE(i.cycle_from,'0000')) done
-    FROM items i JOIN companies c ON c.slug=i.company WHERE i.active=1 AND c.active=1`).all();
+    FROM items i JOIN companies c ON c.slug=i.company WHERE i.active=1 AND c.active=1${am ? ' AND EXISTS (SELECT 1 FROM checks t WHERE t.item_id=i.id AND t.date=? AND t.in_top=1)' : ''}`).bind(...(am ? [today] : [])).all();
   for (const it of act) {
     const left = it.target - it.done;   // 오늘 체크까지 반영한 남은 노출일 = 마감까지 남은 날
     const date = plusDay(today, left);
@@ -238,8 +239,8 @@ async function reportPlan(env) {
     EXISTS (SELECT 1 FROM checks k WHERE k.item_id=i.id AND k.date=? AND k.in_top IS NOT NULL) today_done FROM items i JOIN companies c ON c.slug=i.company WHERE i.active=1 AND c.active=1 ORDER BY i.id`).bind(today).all();
   return results.map(i => { const close = plusDay(today, i.target - i.done - (i.today_done ? 0 : 1)); return { item: i.id, name: i.company_name + ' ' + i.keyword, close, send: sendDay(close, hol) }; });
 }
-async function sendReports(env, origin) {
-  const due = await dueReports(env), res = { sent: 0, failed: 0, errors: [] };
+async function sendReports(env, origin, am = false) {
+  const due = await dueReports(env, am), res = { sent: 0, failed: 0, errors: [] };
   for (const { it, date } of due) {
     // 같은 마감일 보고는 한 번만 (동시에 실행돼도 먼저 잡은 쪽만 발송)
     const stale = new Date(Date.now() + 9 * 3600e3 - 15 * 60e3).toISOString().slice(0, 16).replace('T', ' ');
@@ -283,7 +284,7 @@ async function ingest(p, req, env, url) {
       return j({ ok: true, ...(await sendReports(env, url.origin)) });
     }
     const n = await pending(env);
-    if (!n) { await DB.prepare('INSERT INTO runs (date, slot, status, detail, at) VALUES (?,?,?,?,?)').bind(kst(), 'cron:' + slot, 'skip', '오늘 체크 완료', nowKst()).run(); return j({ ok: true, skip: true }); }
+    if (!n) { await DB.prepare('INSERT INTO runs (date, slot, status, detail, at) VALUES (?,?,?,?,?)').bind(kst(), 'cron:' + slot, 'skip', '오늘 체크 완료', nowKst()).run(); return j({ ok: true, skip: true, ...(isAmTime() ? { report: await sendReports(env, url.origin, true) } : {}) }); }   // 07:40 점검 때 오전 보고가 빠졌으면 다시 발송
     const d = await dispatch(env, { slot, ids: '', force: 'false' });
     await DB.prepare('INSERT INTO runs (date, slot, status, detail, at) VALUES (?,?,?,?,?)').bind(kst(), 'cron:' + slot, d.ok ? 'started' : 'failed', d.ok ? `대상 ${n}건` : d.reason, nowKst()).run();
     return j({ ok: d.ok, pending: n, reason: d.reason });
@@ -342,6 +343,7 @@ async function ingest(p, req, env, url) {
     const b = await req.json();
     await DB.prepare('INSERT INTO runs (date, slot, status, detail, at) VALUES (?,?,?,?,?)').bind(kst(), b.slot || 'run', b.status || 'done', String(b.detail || '').slice(0, 300), nowKst()).run();
     if (b.slot === 'afternoon' && b.status !== 'failed' && isPmTime()) return j({ ok: true, report: await sendReports(env, url.origin) });   // 오전·오후 체크가 모두 끝나면 바로 마감 보고
+    if (b.slot !== 'afternoon' && isAmTime()) return j({ ok: true, report: await sendReports(env, url.origin, true) });   // 오전 체크에서 노출이 확인된 항목은 바로 마감 보고
     return j({ ok: true });
   }
   return bad('없는 경로', 404);
